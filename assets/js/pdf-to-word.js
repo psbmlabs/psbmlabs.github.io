@@ -23,6 +23,23 @@
 
   var BNC = '[\u0995-\u09B9\u09DC-\u09DF\u09CE\u09F0\u09F1]', BNCL = BNC + '\u09BC?(?:\u09CD' + BNC + '\u09BC?)*', BNVIS = new RegExp('(^|[^\u0980-\u09FF])[\u09BF\u09C7\u09C8](?=' + BNC + ')'), BNMOVE = new RegExp('([\u09BF\u09C7\u09C8])(' + BNCL + ')', 'g');
   function fixBn(s) { if (!/[\u09BF\u09C7\u09C8]/.test(s) || !BNVIS.test(s)) return s; return s.replace(BNMOVE, '$2$1').replace(/\u09C7([\u09BE\u09D7])/g, function (m, v) { return v === '\u09BE' ? '\u09CB' : '\u09CC'; }); }
+  /* ---------------- OCR of whole pages (scans) ---------------- */
+  var setPsm = async function (w, m) { try { await w.setParameters({ tessedit_pageseg_mode: m }); } catch (e) { } };
+  function ocrWords(data) { var w = data && data.words; if (!w || !w.length) { w = []; ((data && data.blocks) || []).forEach(function (b) { (b.paragraphs || []).forEach(function (p) { (p.lines || []).forEach(function (l) { (l.words || []).forEach(function (x) { w.push(x); }); }); }); }); } return w; }
+  async function ocrRaw(worker, pg, W, H) {
+    var S = Math.min(3.5, 3600 / Math.max(W, H)), cv = await renderCanvas(pg, S); await setPsm(worker, '3');
+    var res = await worker.recognize(cv), words = ocrWords(res && res.data).filter(function (w) { return w && w.bbox && String(w.text || '').trim() && (w.confidence == null || w.confidence >= 25) && isFinite(w.bbox.x0) && isFinite(w.bbox.y1); }); if (!words.length) return [];
+    words = words.filter(function (w) { return !/^[|_\u00A6~\[\]{}\\\/]+$/.test(String(w.text).trim()); }); if (!words.length) return [];
+    var est = function (w) { var t = String(w.text), h = w.bbox.y1 - w.bbox.y0, asc = /[A-Z0-9bdfhijklt()\u0980-\u09FF]/.test(t), desc = /[gjpqy,;()]/.test(t); return h / (asc && desc ? .93 : asc ? .72 : desc ? .71 : .5); }, tall = function (w) { return /[A-Z0-9bdfhijklt()gjpqy,;\u0980-\u09FF]/.test(String(w.text)); };
+    var es = words.map(est).sort(function (x, y) { return x - y; }), medE = es[es.length >> 1] || 10, body = clamp(medE / S, 6, 40), out = [];
+    words.forEach(function (w) {
+      var b = w.bbox, h = b.y1 - b.y0, t = clean(String(w.text)).trim(); if (!t) return; var by = b.y1 - (/[gjpqyQ,;()\[\]{}|]/.test(t) ? .22 * h : 0), bl = w.baseline; if (bl && bl.has_baseline !== false && isFinite(bl.y0) && isFinite(bl.y1)) { var m = (bl.y0 + bl.y1) / 2; if (m > b.y0 - h && m < b.y1 + h * .3) by = m; }
+      out.push({ s: t, x: b.x0 / S, y: by / S, w: (b.x1 - b.x0) / S, size: body, e: est(w) / S, tall: tall(w), fam: 'Arial', b: false, i: false, bad: 0, ocr: true });
+    });
+    out.sort(function (p, q) { return p.y - q.y || p.x - q.x; }); var rows = []; out.forEach(function (o) { var L = null; for (var k = rows.length - 1; k >= 0 && o.y - rows[k].y < 2 * body; k--) if (Math.abs(rows[k].y - o.y) <= .45 * body) { L = rows[k]; break; } if (!L) { L = { y: o.y, items: [] }; rows.push(L); } L.items.push(o); });
+    var BUL2 = ['\u00A2', '\u00AB', '\u00B0', '\u00AE', '\u00A9', '\u00B7', '\u25CF', '\u25CB', '\u25A0']; rows.forEach(function (L) { var tl = L.items.filter(function (i) { return i.tall; }).map(function (i) { return i.e; }).sort(function (a, b) { return a - b; }), le = tl.length ? tl[tl.length >> 1] : Math.max.apply(0, L.items.map(function (i) { return i.e; })), sz = le / (medE / S) > 1.3 ? clamp(le, 6, 80) : body; L.items.forEach(function (i) { i.size = sz; }); L.items.sort(function (a, b) { return a.x - b.x; }); if (L.items.length > 1 && BUL2.indexOf(L.items[0].s) > -1) L.items[0].s = '\u2022'; });
+    return out;
+  }
   /* ---------------- page analysis ---------------- */
   async function analyse(pdfjs, pg, opt) {
     var vp = pg.getViewport({ scale: 1 }), W = vp.width, H = vp.height, U = pdfjs.Util, cache = {};
@@ -77,7 +94,9 @@
       if (typeof it.str !== 'string') return; bad += (it.str.match(/[\u0000\uFFFD]/g) || []).length; var s = fixBn(clean(it.str)); if (!s.trim()) return; var tr = U.transform(vp.transform, it.transform), size = Math.hypot(tr[2], tr[3]); if (!(size >= 1) || Math.abs(tr[1]) > .2 * size) return;
       var st = style(it.fontName); raw.push({ s: s, x: tr[4], y: tr[5], w: it.width || s.length * size * .5, size: size, fam: st.fam, b: st.b, i: st.i, bad: (it.str.match(/[\u0000\uFFFD]/g) || []).length });
     });
-    var chars = raw.reduce(function (a, i) { return a + i.s.length; }, 0); if (chars < 8) return { scan: true, W: W, H: H, pic: cv };
+    var chars = raw.reduce(function (a, i) { return a + i.s.length; }, 0), viaOcr = false;
+    if (chars < 8 && opt.getOcr) { try { var wk = await opt.getOcr(); raw = await ocrRaw(wk, pg, W, H); chars = raw.reduce(function (a, i) { return a + i.s.length; }, 0); viaOcr = chars >= 8; } catch (e) { raw = []; chars = 0; } }
+    if (chars < 8) return { scan: true, W: W, H: H, pic: cv };
     var pageBgs = [], ink = function (x, y, bg) { return dist(px(x, y), bg) > 100; };
     function spans(x1, x2, ya, yb, bg, minLen) {
       var out = []; for (var y = Math.round(ya); y <= Math.round(yb); y++) { var run = -1; for (var x = x1; x <= x2 + 1; x++) { var on = x <= x2 && ink(x, y, bg); if (on) { if (run < 0) run = x; } else if (run >= 0) { if (x - run >= minLen) out.push([run, x - 1]); run = -1; } } }
@@ -86,6 +105,7 @@
     var W1 = { ' ': 278, '.': 278, ',': 278, ':': 278, ';': 278, '!': 278, 'I': 278, 't': 278, 'f': 278, "'": 191, '"': 355, '(': 333, ')': 333, '[': 278, ']': 278, '|': 260, '/': 278, 'i': 222, 'j': 222, 'l': 222, 'r': 333, '-': 333, 'c': 500, 'k': 500, 's': 500, 'v': 500, 'x': 500, 'y': 500, 'z': 500, 'J': 500, 'w': 722, 'm': 833, '%': 889, 'A': 667, 'B': 667, 'E': 667, 'K': 667, 'P': 667, 'S': 667, 'V': 667, 'X': 667, 'Y': 667, 'C': 722, 'D': 722, 'H': 722, 'N': 722, 'R': 722, 'U': 722, 'G': 778, 'O': 778, 'Q': 778, 'F': 611, 'T': 611, 'Z': 611, 'L': 556, 'M': 833, 'W': 944 };
     function cumW(str) { var c = [0], t = 0, i; for (i = 0; i < str.length; i++) { var ch = str.charAt(i), w = ch.charCodeAt(0) > 591 ? 700 : (W1[ch] || 556); t += w; c.push(t); } for (i = 0; i < c.length; i++) c[i] = t ? c[i] / t : i / Math.max(1, str.length); return c; }
     function pieces(o) {
+      if (o.ocr) return [o];
       var x1 = Math.round(o.x * K), x2 = Math.round((o.x + o.w) * K), y1 = Math.round((o.y - o.size * .85) * K), y2 = Math.round((o.y + o.size * .25) * K), len = o.s.length; if (x2 - x1 < 3 || y2 - y1 < 3) return [o];
       var pts = []; for (var k = 0; k < 5; k++) { var fx = x1 + (x2 - x1) * (k + .5) / 5; pts.push(px(fx, y1 - 2), px(fx, y2 + 2)); } pts.push(px(x1 - 3, (y1 + y2) / 2), px(x2 + 3, (y1 + y2) / 2)); var bg = med(pts); pageBgs.push(bg);
       var cls = [], cp = []; for (var x = x1; x <= x2; x++) { var best = 0, fp = null; for (var y = y1; y <= y2; y += 2) { var p = px(x, y), d = dist(p, bg); if (d > best) { best = d; fp = p; } } cls[x - x1] = best >= 120 ? ((fp[0] < 90 && fp[1] < 90 && fp[2] < 90) ? 'k' : hex(fp.map(function (v) { return (v >> 4) << 4; }))) : null; cp[x - x1] = best >= 120 ? fp : null; }
@@ -128,6 +148,7 @@
     }
     var free = [], cellOf = function (g, x, y) { var c = -1, r = -1, i; for (i = 0; i < g.xs.length - 1; i++) if (x >= g.xs[i] - 1 && x < g.xs[i + 1]) c = i; for (i = 0; i < g.ys.length - 1; i++) if (y >= g.ys[i] - 1 && y < g.ys[i + 1]) r = i; if (c < 0 || r < 0) return null; var hit = null; g.cells.forEach(function (q) { if (q.c <= c && c < q.c + q.cs && q.r <= r && (r < q.r + (q.owner ? 1 : q.rs))) hit = q.owner || q; }); return hit; };
     items.forEach(function (it) { var cx = it.x + it.w / 2, cy = it.y - it.size * .3, put = false; grids.some(function (g) { if (cx >= g.x1 - 1 && cx <= g.x2 + 1 && cy >= g.y1 - 1 && cy <= g.y2 + 1) { var cell = cellOf(g, cx, cy); if (cell) { cell.items.push(it); put = true; return true; } } }); if (!put) free.push(it); });
+    grids = grids.filter(function (g) { return g.cells.some(function (c) { return !c.owner && c.items.length; }); });
     var lines = buildLines(free);
     grids.forEach(function (g) { var px1 = [], py1 = []; g.cells.forEach(function (c) { if (c.owner) return; c.lines = buildLines(c.items); if (c.lines.length) { px1.push(c.lines[0].x1 - c.x1); py1.push(c.lines[0].y - c.lines[0].size * .9 - c.y1); } }); var m = function (a, d) { a.sort(function (x, y) { return x - y; }); return a.length ? a[a.length >> 1] : d; }; g.padX = m(px1, 5); g.padY = m(py1, 2); });
     GR.rules.forEach(function (ru) { var best = null; lines.forEach(function (L) { var d = ru.y - L.y; if (d >= .1 * L.size && d <= 1.3 * L.size && L.x1 < ru.x2 && L.x2 > ru.x1 && (!best || d < ru.y - best.y)) best = L; }); if (best && !best.items.some(function (i) { return i.u; })) best.rule = { color: ru.color, thick: ru.thick }; });
@@ -142,7 +163,7 @@
       boxes = boxes.filter(function (b) { var area = (b.x2 - b.x1) * (b.y2 - b.y1), cov = 0; lines.forEach(function (L) { var ox = Math.max(0, Math.min(b.x2, L.x2) - Math.max(b.x1, L.x1)), oy = Math.max(0, Math.min(b.y2, L.y + L.size * .2) - Math.max(b.y1, L.y - L.size * .8)); cov += ox * oy; }); return cov < .3 * area; });
       boxes.forEach(function (b) { var x = clamp(b.x1, 0, W), y = clamp(b.y1, 0, H), w = clamp(b.x2, 0, W) - x, h = clamp(b.y2, 0, H) - y; if (w < 8 || h < 8) return; var cc = document.createElement('canvas'); cc.width = Math.max(1, Math.round(w * K)); cc.height = Math.max(1, Math.round(h * K)); cc.getContext('2d').drawImage(cv, x * K, y * K, w * K, h * K, 0, 0, cc.width, cc.height); imgs.push({ x1: x, y1: y, w: w, h: h, c: cc }); });
     }
-    return { W: W, H: H, lines: lines, imgs: imgs, probe: probe, grids: grids, bad: bad, cv: cv, K: K };
+    return { W: W, H: H, lines: lines, imgs: imgs, probe: probe, grids: grids, bad: bad, cv: cv, K: K, ocr: viaOcr };
   }
 
   /* ---------------- layout ---------------- */
@@ -252,7 +273,7 @@
 
   /* OCR repair for lines whose PDF text layer is damaged (needs the internet once to fetch the OCR engine; falls back to the PDF text on any problem) */
   async function ocrFix(a, worker, say) {
-    var targets = [], fixed = 0, touched = [], K = a.K; function collect(lines) { (lines || []).forEach(function (L) { L.segs.forEach(function (sg) { if (sg.bad) targets.push({ L: L, s: sg }); }); }); }
+    await setPsm(worker, '7'); var targets = [], fixed = 0, touched = [], K = a.K; function collect(lines) { (lines || []).forEach(function (L) { L.segs.forEach(function (sg) { if (sg.bad) targets.push({ L: L, s: sg }); }); }); }
     collect(a.lines); (a.grids || []).forEach(function (g) { g.cells.forEach(function (c) { if (!c.owner) collect(c.lines); }); });
     for (var i = 0; i < targets.length; i++) {
       var L = targets[i].L, sg = targets[i].s, x1 = Math.max(0, sg.x1 - 3), x2 = sg.x2 + 3, y1 = Math.max(0, L.y - L.size * 1.05), y2 = L.y + L.size * .5, sw = Math.round((x2 - x1) * K), sh = Math.round((y2 - y1) * K); if (sw < 4 || sh < 4) continue; say('OCR ' + (i + 1) + ' / ' + targets.length);
@@ -292,8 +313,8 @@
           var isLast = bi === blocks.length - 1, sx = isLast ? sect : '';
           if (b.k === 'p') { var sz = Math.round(b.P.lines[0].size * 2) / 2, ri = big.indexOf(sz), rank = ri > -1 && b.P.lines.length <= 3 ? Math.min(ri, 2) : null; xml += paraXml(b, Ml, sx, rank, ctx); }
           else if (b.k === 'img') xml += imgXml(b, b.img.rid, docId++, sx, W, Mwid);
-          else if (b.k === 'gtbl') { xml += gtblXml(b, W, ctx); if (isLast) xml += tinyP(sect); }
-          else { xml += tblXml(b, { l: Ml, r: M.r }, W, probe, ctx); if (isLast) xml += tinyP(sect); }
+          else if (b.k === 'gtbl') { xml += gtblXml(b, W, ctx) + tinyP(isLast ? sect : ''); }
+          else { xml += tblXml(b, { l: Ml, r: M.r }, W, probe, ctx) + tinyP(isLast ? sect : ''); }
         }); if (!blocks.length && sect) xml = tinyP(sect); return xml;
       }
       var xml = ''; flows.forEach(function (x, bi) {
@@ -304,16 +325,14 @@
       if (!flows.length) xml = tinyP(last ? '' : sectXml(W, H, M, 'nextPage', null)) + (last ? sectXml(W, H, M, 'nextPage', null) : '');
       ctx.images += lc.images; ctx.tables += lc.tables; return xml;
     }
-    var worker = null, ocrDead = !opt.ocr || !opt.loadTess, ocrFixed = 0;
-    async function getWorker() { if (worker) return worker; await opt.loadTess(); worker = await window.Tesseract.createWorker('ben+eng', 1, {}); try { await worker.setParameters({ tessedit_pageseg_mode: '7' }); } catch (e) { } return worker; }
+    var ocrDead = !opt.getOcr, ocrFixed = 0, ocrPages = 0;
     for (var k = 0; k < n; k++) {
       say((k + 1) + ' / ' + n); var last = k === n - 1, a;
-      try { var pg = await pdf.getPage(k + 1); a = await analyse(pdfjs, pg, opt); if (a.bad && !ocrDead) { try { var wk = await getWorker(); var fx = await ocrFix(a, wk, function (t) { say((k + 1) + ' / ' + n + ' \u00B7 ' + t); }); ocrFixed += fx; a.bad = 0; } catch (e) { ocrDead = true; } } ctx.bad = (ctx.bad || 0) + (a.bad || 0); } catch (e) { a = { scan: true }; }
+      try { var pg = await pdf.getPage(k + 1); a = await analyse(pdfjs, pg, opt); if (a.ocr) ocrPages++; if (a.bad && !ocrDead) { try { var wk2 = await opt.getOcr(); var fx = await ocrFix(a, wk2, function (t) { say((k + 1) + ' / ' + n + ' \u00B7 ' + t); }); ocrFixed += fx; a.bad = 0; } catch (e) { ocrDead = true; } } ctx.bad = (ctx.bad || 0) + (a.bad || 0); } catch (e) { a = { scan: true }; }
       if (a.scan || !a.lines) { ctx.scanned++; try { body += await pictureXml(k, a, last); } catch (e) { var v = (await pdf.getPage(k + 1)).getViewport({ scale: 1 }); body += tinyP(last ? '' : sectXml(v.width, v.height, { l: 36, r: 36, t: 36, b: 36 }, 'nextPage', null)) + (last ? sectXml(v.width, v.height, { l: 36, r: 36, t: 36, b: 36 }, 'nextPage', null) : ''); } continue; }
       var snapM = media.length, snapL = ctx.links.length;
       try { body += await textXml(k, a, last); } catch (e) { media.length = snapM; ctx.links.length = snapL; ctx.scanned++; a.pic = null; body += await pictureXml(k, a, last); }
     }
-    if (worker) { try { await worker.terminate(); } catch (e) { } }
     var NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"';
     var heads = [1, 2, 3].map(function (i) { return '<w:style w:type="paragraph" w:styleId="Heading' + i + '"><w:name w:val="heading ' + i + '"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="9"/><w:qFormat/><w:pPr><w:keepNext/><w:outlineLvl w:val="' + (i - 1) + '"/></w:pPr></w:style>'; }).join('');
     var z = new JSZip(); z.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>');
@@ -327,7 +346,7 @@
     media.forEach(function (m, i) { z.file('word/media/image' + (i + 1) + '.png', m); });
     z.file('word/document.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ' + NS + '><w:body>' + body + '</w:body></w:document>');
     var blob = await z.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', compression: 'DEFLATE' });
-    return { blob: blob, pages: n, scanned: ctx.scanned, tables: ctx.tables, images: ctx.images, links: ctx.links.length, unreadable: ctx.bad || 0, ocr: ocrFixed };
+    return { blob: blob, pages: n, scanned: ctx.scanned, tables: ctx.tables, images: ctx.images, links: ctx.links.length, unreadable: ctx.bad || 0, ocr: ocrFixed, ocrPages: ocrPages };
   }
   window.PSBMPdf2Word = { convert: convert, analyse: analyse, tableAt: tableAt, flow: flow };
 })();

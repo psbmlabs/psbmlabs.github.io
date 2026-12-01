@@ -294,8 +294,8 @@
    [
     "What about scanned PDFs?",
     "স্ক্যান করা PDF-এর কী হবে?",
-    "Scanned pages have no real text, so they are placed in the Word file as pictures. This tool does not do text recognition (OCR) yet.",
-    "স্ক্যান করা পেজে আসল লেখা থাকে না, তাই সেগুলো ছবি হিসেবে Word ফাইলে বসে। এই টুল এখনো লেখা চেনা (OCR) করে না।"
+    "With the OCR option on (the default), scanned pages are read and turned into editable text, headings, bullet lists and tables. The OCR engine downloads once (about 10 MB) and needs the internet that first time. Pictures inside a scanned page are not carried over, and OCR can misread small or blurry text, so check the result. If OCR is off or cannot start, scanned pages are placed in the Word file as pictures.",
+    "OCR অপশন চালু থাকলে (ডিফল্ট) স্ক্যান করা পেজ পড়ে এডিট করা যায় এমন লেখা, হেডিং, বুলেট তালিকা ও টেবিল বানানো হয়। OCR ইঞ্জিন একবার (প্রায় ১০ MB) নামে, সেই প্রথমবার ইন্টারনেট লাগে। স্ক্যান করা পেজের ভেতরের ছবি আসে না, আর ছোট বা ঝাপসা লেখা OCR ভুল পড়তে পারে, তাই ফলাফল দেখে নিন। OCR বন্ধ থাকলে বা চালু না হলে স্ক্যান করা পেজ ছবি হিসেবে Word ফাইলে থাকে।"
    ],
    [
     "Does it work with Bangla PDFs?",
@@ -405,8 +405,8 @@
    [
     "What about scanned PDFs?",
     "স্ক্যান করা PDF-এর কী হবে?",
-    "Scanned pages have no real text, so there is nothing to put in cells. This tool does not do OCR yet and will tell you when no text is found.",
-    "স্ক্যান করা পেজে আসল লেখা নেই, তাই ঘরে বসানোর কিছু নেই। এই টুল এখনো OCR করে না, লেখা না পেলে জানিয়ে দেয়।"
+    "With the OCR option on (the default), scanned pages are read and their tables and text go into the workbook, with numbers recognised as numbers. The OCR engine downloads once (about 10 MB) and needs the internet that first time. OCR can misread small or blurry text, so check the numbers. If OCR is off or cannot start, scanned pages are skipped and you get a message.",
+    "OCR অপশন চালু থাকলে (ডিফল্ট) স্ক্যান করা পেজ পড়ে তার টেবিল ও লেখা ওয়ার্কবুকে বসে, সংখ্যা আসল সংখ্যা হিসেবে। OCR ইঞ্জিন একবার (প্রায় ১০ MB) নামে, সেই প্রথমবার ইন্টারনেট লাগে। ছোট বা ঝাপসা লেখা OCR ভুল পড়তে পারে, তাই সংখ্যাগুলো মিলিয়ে দেখুন। OCR বন্ধ থাকলে বা চালু না হলে স্ক্যান করা পেজ বাদ যায় আর মেসেজ আসে।"
    ],
    [
     "Are my files uploaded?",

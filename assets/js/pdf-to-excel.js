@@ -125,13 +125,13 @@
 
   /* ---------- main ---------- */
   async function convert(pdfjs, JSZip, P2W, file, opt, say) {
-    var pdf = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise, n = pdf.numPages, st = makeStyles(), sheets = [], stats = { tables: 0, scanned: 0, text: 0 }, scanned = 0;
+    var pdf = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise, n = pdf.numPages, st = makeStyles(), sheets = [], stats = { tables: 0, scanned: 0, text: 0 }, scanned = 0, ocrPages = 0, aopt = { images: false, getOcr: opt.getOcr };
     for (var k = 0; k < n; k++) {
-      say((k + 1) + ' / ' + n); var a; try { a = await P2W.analyse(pdfjs, await pdf.getPage(k + 1), { images: false }); } catch (e) { a = { scan: true }; }
-      if (a.scan || !a.lines) { scanned++; continue; }
+      say((k + 1) + ' / ' + n); var a; try { a = await P2W.analyse(pdfjs, await pdf.getPage(k + 1), aopt); } catch (e) { a = { scan: true }; }
+      if (a.scan || !a.lines) { scanned++; continue; } if (a.ocr) ocrPages++;
       try { if (opt.mode === 'table') tableSheets(P2W, a, k + 1, opt, st, stats, sheets); else { var sh = buildPageSheet(P2W, a, 'Page ' + (k + 1), opt, st, stats); if (sh) sheets.push(sh); } } catch (e) { scanned++; }
     }
-    if (opt.mode === 'table' && !sheets.length) { for (var k2 = 0; k2 < n; k2++) { var a2; try { a2 = await P2W.analyse(pdfjs, await pdf.getPage(k2 + 1), { images: false }); } catch (e) { continue; } if (a2.scan || !a2.lines) continue; var sh2 = buildPageSheet(P2W, a2, 'Page ' + (k2 + 1), { text: true }, st, stats); if (sh2) sheets.push(sh2); } stats.fallback = true; }
+    if (opt.mode === 'table' && !sheets.length) { for (var k2 = 0; k2 < n; k2++) { var a2; try { a2 = await P2W.analyse(pdfjs, await pdf.getPage(k2 + 1), aopt); } catch (e) { continue; } if (a2.scan || !a2.lines) continue; var sh2 = buildPageSheet(P2W, a2, 'Page ' + (k2 + 1), { text: true }, st, stats); if (sh2) sheets.push(sh2); } stats.fallback = true; }
     if (!sheets.length) return { empty: true, pages: n, scanned: scanned };
     var names = {}; sheets.forEach(function (s, i) { var nm = s.name.replace(/[\[\]:*?\/\\]/g, ' ').slice(0, 31) || 'Sheet' + (i + 1); while (names[nm.toLowerCase()]) nm = (nm.slice(0, 27) + ' ' + (i + 1)).slice(0, 31); names[nm.toLowerCase()] = 1; s.name = nm; });
     var z = new JSZip(), rels = [], sheetXmls = sheets.map(function (s) { var r = []; var x = s.xml(r); rels.push(r); return x; });
@@ -144,7 +144,7 @@
     z.file('xl/styles.xml', st.xml());
     sheetXmls.forEach(function (x, i) { z.file('xl/worksheets/sheet' + (i + 1) + '.xml', x); if (rels[i].length) z.file('xl/worksheets/_rels/sheet' + (i + 1) + '.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + rels[i].map(function (u, j) { return '<Relationship Id="rId' + (j + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="' + esc(u) + '" TargetMode="External"/>'; }).join('') + '</Relationships>'); });
     var blob = await z.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', compression: 'DEFLATE' });
-    return { blob: blob, pages: n, sheets: sheets.length, tables: stats.tables, scanned: scanned, fallback: !!stats.fallback };
+    return { blob: blob, pages: n, sheets: sheets.length, tables: stats.tables, scanned: scanned, fallback: !!stats.fallback, ocrPages: ocrPages };
   }
   window.PSBMPdf2Excel = { convert: convert };
 })();
